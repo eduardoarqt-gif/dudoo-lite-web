@@ -88,7 +88,7 @@ const DudooPareamento = (() => {
     if (c.token) return { [cabecalhoToken || "X-Dudoo-Token"]: c.token };
     return {};
   };
-  // `revogada`: a chave foi cancelada no Dudoo (e apagada daqui); o app continua "com conexão" para pedir novo pareamento em vez de cair em dados de exemplo.
+  // `revogada`: a chave foi cancelada no Dudoo (e tudo foi apagado daqui); o app continua "com conexão" para pedir novo pareamento em vez de cair em dados de exemplo.
   const temCredencial = (c) => !!(c && c.base && (c.chave || c.token || c.revogada));
 
   // Depois de um 403 com chave: pergunta ao servidor se foi revogada ou só não vale. Devolve "revogada" | "invalida" | "desconhecida" (rede/429).
@@ -105,7 +105,45 @@ const DudooPareamento = (() => {
     } catch (e) { return "desconhecida"; }
   }
 
-  return { BASE_PADRAO, normalizarCodigo, rotuloDoAparelho, nomeSugerido, descreverAparelho, dataCompleta, mensagemDaTroca, trocarCodigo, cabecalhos, temCredencial, situacaoDaChave };
+  // ---- Aparelho desconectado (04/12/2026, falha de segurança: o aparelho excluído no computador continuava mostrando os dados guardados) ----
+  const MENSAGEM_DESCONECTADO = "Este aparelho foi desconectado. Digite um novo código para reconectar.";
+  const PRAZO_DADOS_SEM_CONFERIR_MS = 24 * 3600 * 1000;   // sem conseguir falar com o servidor, os dados guardados só aparecem por até 24 h desde a última conferência da chave
+  const INTERVALO_CONFERENCIA_MS = 60 * 1000;             // ao voltar para o primeiro plano, no máximo uma conferência por minuto
+
+  // Revogada OU desconhecida pelo servidor: o aparelho não pode mais ver nada. "ativa" e "desconhecida" (rede/429) não apagam.
+  const deveDesconectar = (situacao) => situacao === "revogada" || situacao === "invalida";
+
+  // Os dados guardados no aparelho só podem aparecer se a chave foi conferida há menos de 24 h (`ultimaConferenciaMs` = 0/vazio: nunca conferida).
+  const dadosGuardadosValem = (ultimaConferenciaMs, agoraMs) => {
+    const u = Number(ultimaConferenciaMs || 0);
+    return u > 0 && (Number(agoraMs) - u) < PRAZO_DADOS_SEM_CONFERIR_MS && Number(agoraMs) >= u - 60000;
+  };
+  const precisaConferir = (ultimaTentativaMs, agoraMs) => !(Number(ultimaTentativaMs || 0) > 0 && (Number(agoraMs) - Number(ultimaTentativaMs)) < INTERVALO_CONFERENCIA_MS);
+
+  // Apaga TUDO que o app guardou neste aparelho: localStorage (credencial, dados, fila de envios, rascunhos, PIN...) e todos os bancos IndexedDB (fotos, plantas, PDFs).
+  // A fila de envios pendentes também é descartada (decisão de segurança: aparelho sem acesso não pode guardar dado do escritório; o que não chegou ao Dudoo se perde).
+  // `amb` = {storage, indexedDB, nomesBancos[]}: o app passa localStorage e indexedDB; o teste passa falsos. Devolve {envios: quantos pendentes foram descartados}.
+  async function apagarDadosDoAparelho(amb, chaveFila) {
+    amb = amb || {};
+    let envios = 0;
+    try {
+      const bruto = amb.storage && chaveFila ? amb.storage.getItem(chaveFila) : null;
+      const fila = bruto ? JSON.parse(bruto) : [];
+      envios = Array.isArray(fila) ? fila.filter((i) => i && (i.status === "pendente" || !i.status)).length : 0;
+    } catch (e) { envios = 0; }
+    try { if (amb.storage) amb.storage.clear(); } catch (e) { /* sem armazenamento */ }
+    const idb = amb.indexedDB;
+    if (idb) {
+      let nomes = Array.isArray(amb.nomesBancos) ? amb.nomesBancos.slice() : [];
+      try { if (idb.databases) nomes = nomes.concat((await idb.databases()).map((d) => d && d.name).filter(Boolean)); } catch (e) { /* Safari antigo: só os nomes conhecidos */ }
+      await Promise.all([...new Set(nomes)].map((n) => new Promise((ok) => {
+        try { const q = idb.deleteDatabase(n); q.onsuccess = q.onerror = q.onblocked = () => ok(); } catch (e) { ok(); }
+      })));
+    }
+    return { envios };
+  }
+
+  return { MENSAGEM_DESCONECTADO, PRAZO_DADOS_SEM_CONFERIR_MS, INTERVALO_CONFERENCIA_MS, deveDesconectar, dadosGuardadosValem, precisaConferir, apagarDadosDoAparelho, BASE_PADRAO, normalizarCodigo, rotuloDoAparelho, nomeSugerido, descreverAparelho, dataCompleta, mensagemDaTroca, trocarCodigo, cabecalhos, temCredencial, situacaoDaChave };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = DudooPareamento;

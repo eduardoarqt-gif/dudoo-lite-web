@@ -12,11 +12,11 @@ const DIAS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 let conexao = null, foto = null, comandos = [], aba = 'hoje', busca = '', erroRede = '';
 // Contas (11/11/2026): Empresa/Pessoal, mês, sub-aba, Pessoal liberado (Face ID ou PIN), faturas abertas e baixas pedidas ao computador.
 // Pedidos feitos sem internet ficam guardados aqui e seguem sozinhos quando a conexão volta.
-const CHAVE_FILA = 'dudoo-lite-web-fila';
+const CHAVE_FILA = 'dudoo-lite-web-fila', CHAVE_CONFERIDA = 'dudoo-lite-web-conferida';
 let fila = lerChave(CHAVE_FILA) || [];
 // Consultas registradas por aqui e ainda não confirmadas pelo computador (17/11/2026, Eduardo: "adicionei uma consulta mas não apareceu na lista"): ficam na lista
 // do paciente como "aguardando o computador" até o Dudoo Lite aplicar. {lote, cmd (id do pedido; vazio se ainda está na fila sem internet), cliente_id, servico, data, quando}
-const VERSAO_WEB = '27';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
+const VERSAO_WEB = '28';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
 const VERSAO_WEB_DATA = '04/12/2026';
 const CHAVE_CONSULTAS = 'dudoo-lite-web-consultas';
 let consultasLocais = (lerChave(CHAVE_CONSULTAS) || []).filter((c) => Date.now() - (c.quando || 0) < 7 * 86400000);
@@ -65,16 +65,22 @@ async function relay(metodo, nome, corpo, consulta) {
   if (r.status === 403) {
     if (conexao.chave) {              // aparelho pareado por código: confere se a chave foi cancelada no computador (aí apaga e pede novo pareamento)
       const sit = await DudooPareamento.situacaoDaChave(conexao.u + '/_functions', conexao.chave, fetch);
-      if (sit === 'revogada' || sit === 'invalida') {
-        guardar({}); conexao = foto = null;
-        throw new Error(sit === 'revogada' ? 'Este aparelho foi desconectado no Dudoo Lite. Pareie de novo com um código.' : 'A chave deste aparelho não vale mais. Pareie de novo com um código.');
-      }
+      if (DudooPareamento.deveDesconectar(sit)) { await desconectarAparelho(); throw new Error(erroRede); }
       throw new Error('Conexão recusada. No Dudoo Lite, confira se o Dudoo Lite Web está ativo (Configurações → Integrações).');
     }
     throw new Error('Conexão recusada. No Dudoo Lite, pareie de novo (Configurações → Integrações → Adicionar dispositivo).');
   }
   if (!r.ok) throw new Error('Servidor indisponível (' + r.status + ').');
+  if (conexao && conexao.chave) gravarChave(CHAVE_CONFERIDA, { ok: Date.now() });      // chave aceita agora: os dados guardados valem por mais 24 h sem internet
   return r.json();
+}
+
+// Aparelho sem acesso (excluído no computador): apaga TUDO que era do escritório (dados, fila de pedidos, consultas, listas, fotos) e volta à tela de entrada com o aviso.
+async function desconectarAparelho() {
+  const { envios } = await DudooPareamento.apagarDadosDoAparelho({ storage: localStorage, indexedDB: window.indexedDB }, CHAVE_FILA);
+  conexao = foto = null; comandos = []; fila = []; consultasLocais = []; overlay = { editadas: {}, novas: [], excluidas: [] }; baixasLocais = {}; pessoalLiberado = false;
+  erroRede = DudooPareamento.MENSAGEM_DESCONECTADO + (envios ? ' ' + envios + ' pedido(s) que ainda não tinham saído deste aparelho foram descartados.' : '');
+  desenhar();
 }
 
 async function esvaziarFila() {
@@ -102,6 +108,9 @@ async function atualizar(silencioso) {
     if (!silencioso) toast('Atualizado');
   } catch (e) {
     erroRede = e.message === 'Failed to fetch' ? 'Sem internet — mostrando os últimos dados.' : e.message;
+    if (conexao && conexao.chave && foto && !DudooPareamento.dadosGuardadosValem((lerChave(CHAVE_CONFERIDA) || {}).ok, Date.now())) {
+      foto = null; erroRede = 'Sem conexão há mais de 24 horas. Conecte o celular à internet para confirmar este aparelho e ver os dados.';   // aparelho que pode ter sido excluído não mostra dados guardados para sempre
+    }
   }
   if (!novaCons && !novaReuniao) desenhar();   // com o formulário de consulta aberto não redesenha: voltar da câmera/galeria não pode apagar o que foi digitado
 }
@@ -183,7 +192,7 @@ function telaConectar(palco) {
       const nova = await DudooPareamento.trocarCodigo(RELAY_PADRAO + '/_functions', $('#aparelho-codigo').value, nomeAparelho, fetch, DudooPareamento.descreverAparelho(navigator.userAgent, navigator.maxTouchPoints));
       if (!nova.tenant) throw new Error('O servidor não ligou este código a um Dudoo Lite. Gere um código novo no computador.');
       conexao = { u: RELAY_PADRAO, t: nova.tenant, chave: nova.chave, chaveId: nova.chaveId, pareadoEm: nova.criadoEm || new Date().toISOString() };
-      guardar({ conexao, foto: null, comandos: [] }); foto = null; comandos = []; erroRede = '';
+      gravarChave(CHAVE_CONFERIDA, { ok: Date.now() }); guardar({ conexao, foto: null, comandos: [] }); foto = null; comandos = []; erroRede = '';
       desenhar(); atualizar(); toast('Aparelho pareado com o Dudoo Lite.');
     } catch (e) { toast(String(e.message || e)); }
     finally { const b = $('#parear'); if (b) b.disabled = false; }
@@ -1032,7 +1041,7 @@ if ('serviceWorker' in navigator) {
 
 (function iniciar() {
   const salvo = ler();
-  if (salvo.conexao) { conexao = salvo.conexao; foto = salvo.foto || null; comandos = salvo.comandos || []; overlay = salvo.overlay || overlay; baixasLocais = salvo.baixasLocais || {}; }
+  if (salvo.conexao) { conexao = salvo.conexao; foto = (salvo.conexao.chave && !DudooPareamento.dadosGuardadosValem((lerChave(CHAVE_CONFERIDA) || {}).ok, Date.now())) ? null : (salvo.foto || null); comandos = salvo.comandos || []; overlay = salvo.overlay || overlay; baixasLocais = salvo.baixasLocais || {}; }
   if (lerLinkDaUrl()) { foto = null; comandos = []; }
   const abaPedida = new URLSearchParams(location.search).get('aba');                      // toque numa notificação com o app fechado
   if (abaPedida) { aba = DudooPush.destino(abaPedida); history.replaceState(null, '', location.pathname); }
