@@ -53,3 +53,9 @@ hr{border:0;border-top:1px solid var(--borda);margin:8px 0}
 .tl li.fim .no{background:var(--suave);border-color:var(--suave)}
 .tl li.falta .t,.tl li.falta .m{color:var(--suave);opacity:.6}
 .tl li.atual .t{font-weight:700}
+.marcavel{display:flex;align-items:center;gap:10px;flex:1;min-width:0;cursor:pointer}
+.marcavel input[type=checkbox]{width:22px;height:22px;margin:0;flex:none;accent-color:var(--destaque)}
+.item.fechada .marcavel .t{text-decoration:line-through;color:var(--suave)}
+.itens-lista{margin-top:12px}
+[data-lista]{cursor:pointer}
+.linha>button.b{flex:none}

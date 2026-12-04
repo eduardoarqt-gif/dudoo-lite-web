@@ -16,7 +16,8 @@ const CHAVE_FILA = 'dudoo-lite-web-fila';
 let fila = lerChave(CHAVE_FILA) || [];
 // Consultas registradas por aqui e ainda não confirmadas pelo computador (17/11/2026, Eduardo: "adicionei uma consulta mas não apareceu na lista"): ficam na lista
 // do paciente como "aguardando o computador" até o Dudoo Lite aplicar. {lote, cmd (id do pedido; vazio se ainda está na fila sem internet), cliente_id, servico, data, quando}
-const VERSAO_WEB = '25';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais
+const VERSAO_WEB = '27';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
+const VERSAO_WEB_DATA = '04/12/2026';
 const CHAVE_CONSULTAS = 'dudoo-lite-web-consultas';
 let consultasLocais = (lerChave(CHAVE_CONSULTAS) || []).filter((c) => Date.now() - (c.quando || 0) < 7 * 86400000);
 let ultimoPedido = '';   // id do último pedido aceito pelo servidor (vazio se ficou na fila sem internet)
@@ -58,10 +59,20 @@ function toast(msg) {
 async function relay(metodo, nome, corpo, consulta) {
   const url = `${conexao.u}/_functions/${nome}${consulta ? '?' + consulta : ''}`;
   const r = await fetch(url, {
-    method: metodo, headers: { 'Content-Type': 'application/json', 'X-Lite-App': conexao.k },
+    method: metodo, headers: { 'Content-Type': 'application/json', ...DudooPareamento.cabecalhos(conexao.chave ? { chave: conexao.chave } : { token: conexao.k }, 'X-Lite-App') },
     body: corpo ? JSON.stringify(corpo) : undefined,
   });
-  if (r.status === 403) throw new Error('Conexão recusada. Gere um link novo no Dudoo Lite (Configurações → Integrações).');
+  if (r.status === 403) {
+    if (conexao.chave) {              // aparelho pareado por código: confere se a chave foi cancelada no computador (aí apaga e pede novo pareamento)
+      const sit = await DudooPareamento.situacaoDaChave(conexao.u + '/_functions', conexao.chave, fetch);
+      if (sit === 'revogada' || sit === 'invalida') {
+        guardar({}); conexao = foto = null;
+        throw new Error(sit === 'revogada' ? 'Este aparelho foi desconectado no Dudoo Lite. Pareie de novo com um código.' : 'A chave deste aparelho não vale mais. Pareie de novo com um código.');
+      }
+      throw new Error('Conexão recusada. No Dudoo Lite, confira se o Dudoo Lite Web está ativo (Configurações → Integrações).');
+    }
+    throw new Error('Conexão recusada. No Dudoo Lite, pareie de novo (Configurações → Integrações → Adicionar dispositivo).');
+  }
   if (!r.ok) throw new Error('Servidor indisponível (' + r.status + ').');
   return r.json();
 }
@@ -86,6 +97,7 @@ async function atualizar(silencioso) {
     foto = d.snapshot; comandos = d.comandos || []; erroRede = '';
     if (!comandos.some((c) => c.status === 'pendente' && /_nota$/.test(c.tipo))) overlay = { editadas: {}, novas: [], excluidas: [] };
     limparBaixasLocais();
+    conferirListas();
     guardar({ conexao, foto, comandos, overlay, baixasLocais });
     if (!silencioso) toast('Atualizado');
   } catch (e) {
@@ -147,12 +159,35 @@ function quando(iso) {
   return d.toDateString() === hoje.toDateString() ? 'hoje às ' + hora : dataBr(iso) + ' ' + hora;
 }
 
+// Entrada do app (04/12/2026): só abre com o CÓDIGO de pareamento gerado no computador (sem dados de exemplo e sem menu). O link antigo fica como alternativa recolhida.
+const RELAY_PADRAO = 'https://www.eduardoschmidt.arq.br';
 function telaConectar(palco) {
   $('#sub-topo').textContent = 'Não conectado';
-  palco.innerHTML = `<div class="conectar"><h2>Conectar ao Dudoo Lite</h2>
-    <p class="m">No computador: Dudoo Lite → Configurações → Integrações → <b>Dudoo Lite Web</b> → “Copiar link de conexão”. Abra o link aqui ou cole abaixo.</p>
-    <textarea id="link" rows="4" placeholder="Cole o link de conexão"></textarea>
-    <button class="b p" id="conectar">Conectar</button></div>`;
+  const nome = DudooPareamento.nomeSugerido(navigator.userAgent, navigator.maxTouchPoints);
+  palco.innerHTML = `<div class="conectar"><h2>Parear com o Dudoo Lite</h2>
+    <p class="m">No computador: Dudoo Lite → Configurações → Integrações → <b>Dudoo Lite Web</b> → <b>Adicionar dispositivo</b>. Digite aqui o código de 8 caracteres (vale 5 minutos e só funciona uma vez) e dê um nome a este aparelho.</p>
+    <label class="m" for="aparelho-nome">Nome do aparelho</label>
+    <input id="aparelho-nome" type="text" maxlength="40" autocomplete="off" value="${esc(nome)}" placeholder="Ex.: iPad do escritório">
+    <label class="m" for="aparelho-codigo">Código</label>
+    <input id="aparelho-codigo" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="ABCD 2345" style="letter-spacing:.15em;text-transform:uppercase">
+    <button class="b p" id="parear">Parear</button>
+    <details style="margin-top:14px"><summary class="m">Usar o link de conexão (método antigo)</summary>
+      <p class="m">Link que o Dudoo Lite copiou antes (Configurações → Integrações). Abra o link aqui ou cole abaixo.</p>
+      <textarea id="link" rows="4" placeholder="Cole o link de conexão"></textarea>
+      <button class="b" id="conectar">Conectar pelo link</button></details></div>`;
+  $('#parear').onclick = async () => {
+    const botao = $('#parear'); if (botao.disabled) return;
+    botao.disabled = true;
+    try {
+      const nomeAparelho = ($('#aparelho-nome').value || '').trim() || nome;
+      const nova = await DudooPareamento.trocarCodigo(RELAY_PADRAO + '/_functions', $('#aparelho-codigo').value, nomeAparelho, fetch, DudooPareamento.descreverAparelho(navigator.userAgent, navigator.maxTouchPoints));
+      if (!nova.tenant) throw new Error('O servidor não ligou este código a um Dudoo Lite. Gere um código novo no computador.');
+      conexao = { u: RELAY_PADRAO, t: nova.tenant, chave: nova.chave, chaveId: nova.chaveId, pareadoEm: nova.criadoEm || new Date().toISOString() };
+      guardar({ conexao, foto: null, comandos: [] }); foto = null; comandos = []; erroRede = '';
+      desenhar(); atualizar(); toast('Aparelho pareado com o Dudoo Lite.');
+    } catch (e) { toast(String(e.message || e)); }
+    finally { const b = $('#parear'); if (b) b.disabled = false; }
+  };
   $('#conectar').onclick = () => {
     if (aceitarLink($('#link').value)) { desenhar(); atualizar(); } else toast('Esse link não parece certo. Copie de novo no computador.');
   };
@@ -198,6 +233,7 @@ function formReuniao(p) {
 function telaHoje() {
   if (novaReuniao) { const p = (reuniaoDeProcesso() ? (foto.processos || []) : (foto.clientes || [])).find((x) => x.id === novaReuniao); if (p) return formReuniao(p); novaReuniao = null; }
   if (escolhendo) return telaEscolher();
+  if (listaAberta) { const t = telaLista(); if (t) return t; }
   const hoje = foto.hoje, ag = (foto.agenda || []).filter((e) => e.data === hoje);
   const fin = foto.financeiro || { receber: [], pagar: [] };
   const venc = fin.receber.filter((c) => c.situacao === 'Vencido').length + fin.pagar.filter((c) => c.situacao === 'Vencido').length;
@@ -212,7 +248,7 @@ function telaHoje() {
   return `${iniciar ? `<div class="acoes">${iniciar}</div>` : ''}<h2>Precisa de você</h2>${precisa.length ? precisa.map((p) => `<div class="card">${esc(p)}</div>`).join('') : '<div class="vazio">Nada urgente.</div>'}
   <h2>Hoje na agenda</h2>${ag.length ? ag.map(cardAgenda).join('') : '<div class="vazio">Nenhum compromisso hoje.</div>'}
   <h2>Tarefas</h2>${tarefas.length ? tarefas.map(cardTarefa).join('') : '<div class="vazio">Nenhuma tarefa pendente.</div>'}
-  <div class="acoes"><button class="b" id="nova-tarefa">+ Nova tarefa</button></div>`;
+  <div class="acoes"><button class="b" id="nova-tarefa">+ Nova tarefa</button></div>${blocoListas()}`;
 }
 
 function cardAgenda(e) {
@@ -390,6 +426,7 @@ const NOME_PEDIDO = {
   baixa_receber: 'Recebimento marcado', baixa_pagar: 'Pagamento marcado', desfazer_baixa_receber: 'Recebimento desfeito', desfazer_baixa_pagar: 'Pagamento desfeito',
   criar_conta_receber: 'Nova conta a receber', criar_conta_pagar: 'Nova conta a pagar', registrar_contato_lead: 'Contato com lead', concluir_followup_lead: 'Follow-up concluído',
   lancar_atendimento: 'Atendimento lançado', marcar_atendido: 'Atendimento marcado como feito',
+  lista_adicionar: 'Item na lista', lista_marcar: 'Item marcado na lista', lista_excluir_item: 'Item removido da lista', lista_limpar: 'Marcados removidos da lista',
 };
 const ESTADO_PEDIDO = { aplicado: ['Já está no computador', 'ok'], pendente: ['Esperando o computador abrir', ''], erro: ['O computador não aplicou', 'vencido'] };
 function blocoPedidos(ped) {
@@ -461,7 +498,7 @@ function telaMais() {
   return `${leads}${blocoPedidos(ped)}
   <h2>Notificações</h2>${blocoNotificacoes()}
   <h2>Conexão</h2><div class="card"><div class="m">Os dados vêm do Dudoo Lite do computador: ele envia ao abrir, a cada 5 minutos e ao fechar. Se estiver desligado, o celular mostra o último envio. Prontuário e documentos não passam por aqui.</div>
-  <div class="m" style="margin-top:8px">App do celular: versão ${VERSAO_WEB} · Dudoo Lite do computador: v${esc(foto.versao_app || '—')}</div>
+  <div class="m" style="margin-top:8px">App do celular: versão ${VERSAO_WEB} (${VERSAO_WEB_DATA}) · Dudoo Lite do computador: v${esc(foto.versao_app || '—')}</div>
   <div class="acoes"><button class="b" id="desconectar">Desconectar este celular</button></div></div>`;
 }
 
@@ -872,6 +909,7 @@ function ligar() {
   document.querySelectorAll('[data-itens]').forEach((b) => { b.onclick = () => { itensAbertos[b.dataset.itens] = !itensAbertos[b.dataset.itens]; desenhar(); }; });
   document.querySelectorAll('[data-escopo]').forEach((b) => { if (!b.dataset.baixa && !b.dataset.desfaz) b.onclick = () => { finEscopo = b.dataset.escopo; desenhar(); }; });
   document.querySelectorAll('[data-mes]').forEach((b) => { b.onclick = () => { const m = financeiroDaFoto().meses, i = m.indexOf(finMes) + Number(b.dataset.mes); if (m[i]) { finMes = m[i]; desenhar(); } }; });
+  ligarListas();
   ligarNotificacoes();      // 24/11/2026: no modo normal o botão "Ativar avisos" não tinha clique ligado (só o modo atendente ligava)
   const lp = $('#liberar-pessoal'); if (lp) lp.onclick = liberarPessoal;
   document.querySelectorAll('[data-contato]').forEach((b) => { b.onclick = () => enviar('registrar_contato_lead', { id: b.dataset.contato }); });
@@ -978,7 +1016,7 @@ function ligar() {
 // Tocar numa aba (também na que já está aberta) volta para a tela inicial dela (17/11/2026, Eduardo): fecha a ficha, a consulta, o processo, a nota
 // e a escolha do "Iniciar" que estavam abertas por dentro.
 function irParaAba(k) {
-  aba = k; lanc = null; escolhendo = null; novaReuniao = null;
+  aba = k; lanc = null; escolhendo = null; novaReuniao = null; listaAberta = null;
   cadAberto = null; consAberta = null; novaCons = null; consFotos = []; procAberto = null; notaAberta = null; rascunho = null;
   desenhar(); window.scrollTo(0, 0);
 }
