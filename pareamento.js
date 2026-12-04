@@ -3,7 +3,7 @@
    O computador gera um código de 8 caracteres (vale 5 min, uso único); aqui ele é trocado por uma chave PRÓPRIA do aparelho (dudoo_pareamento_trocar), junto com o NOME que a
    pessoa deu ao aparelho e o MODELO/versão do sistema (vindo do navegador). A chave fica só no armazenamento deste aparelho: nunca vai em URL, nunca é escrita em log/aviso.
    Regras puras (sem tela), testadas no núcleo (test_pareamento_dispositivos.py roda este arquivo no Node, se existir).
-   Enquanto o método antigo (token no link) existir, ele continua como alternativa: com chave, só a chave é enviada; se for recusada, o app tenta o token (se houver). */
+   O método antigo (token no link de conexão) foi DESLIGADO em 04/12/2026: só a chave do aparelho (X-Dudoo-Chave) vale; quem tinha só o token cai na tela de código com aviso. */
 "use strict";
 
 const DudooPareamento = (() => {
@@ -16,13 +16,13 @@ const DudooPareamento = (() => {
   // iPad moderno se apresenta como Mac: o que o entrega é a tela de toque (toques > 1). No iPad/iPhone a versão do Safari é a do iOS.
   const ehIpad = (ua, toques) => /iPad/i.test(ua) || (/Macintosh/.test(ua) && Number(toques || 0) > 1);
 
-  // Nome sugerido no campo "Nome do aparelho" (a pessoa troca): "iPad", "iPhone", "Celular Android", "Celular".
+  // Nome sugerido no campo "Nome do aparelho" (a pessoa troca): "iPad", "iPhone", "Android", "Aparelho".
   const nomeSugerido = (agente, toques) => {
     const ua = String(agente || "");
     if (ehIpad(ua, toques)) return "iPad";
     if (/iPhone/i.test(ua)) return "iPhone";
-    if (/Android/i.test(ua)) return "Celular Android";
-    return "Celular";
+    if (/Android/i.test(ua)) return "Android";
+    return "Aparelho";
   };
   const rotuloDoAparelho = nomeSugerido;   // nome antigo
 
@@ -69,27 +69,33 @@ const DudooPareamento = (() => {
       r = await buscar(`${String(base || BASE_PADRAO).replace(/\/$/, "")}/dudoo_pareamento_trocar`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo),
       });
-    } catch (e) { throw new Error("Sem conexão com o serviço. Confira a internet do celular e tente de novo."); }
+    } catch (e) { throw new Error("Sem conexão com o serviço. Confira a internet do aparelho e tente de novo."); }
     if (!r.ok) throw new Error(mensagemDaTroca(r.status));
     let j = null;
     try { j = await r.json(); } catch (e) { /* resposta sem corpo */ }
     const c = j && j.chave_dispositivo;
-    if (!(c && c.chave)) throw new Error("O serviço não devolveu a chave do celular. Gere outro código e tente de novo.");
+    if (!(c && c.chave)) throw new Error("O serviço não devolveu a chave do aparelho. Gere outro código e tente de novo.");
     const saida = { chave: String(c.chave), chaveId: String(c.chaveId || ""), criadoEm: String(c.criadoEm || "") };
     if (c.app) saida.app = String(c.app);
     if (c.tenant) saida.tenant = String(c.tenant);
     return saida;
   }
 
-  // Cabeçalho de autorização: com chave, SÓ a chave (o servidor decide só por ela quando vem); sem chave, o token do link antigo (cada app diz o nome do cabeçalho); sem nada, vazio.
-  const cabecalhos = (c, cabecalhoToken) => {
+  // Cabeçalho de autorização: SÓ a chave do aparelho (X-Dudoo-Chave). O token do link antigo foi desligado em 04/12/2026 (o servidor também o recusa): sem chave, nada é enviado.
+  // O 2º parâmetro (nome do cabeçalho do token antigo) é ignorado; fica só para os apps que ainda o passam.
+  const cabecalhos = (c) => {
     c = c || {};
-    if (c.chave) return { "X-Dudoo-Chave": c.chave };
-    if (c.token) return { [cabecalhoToken || "X-Dudoo-Token"]: c.token };
-    return {};
+    return c.chave ? { "X-Dudoo-Chave": c.chave } : {};
   };
   // `revogada`: a chave foi cancelada no Dudoo (e tudo foi apagado daqui); o app continua "com conexão" para pedir novo pareamento em vez de cair em dados de exemplo.
-  const temCredencial = (c) => !!(c && c.base && (c.chave || c.token || c.revogada));
+  const temCredencial = (c) => !!(c && c.base && (c.chave || c.revogada));
+
+  // ---- Link de conexão antigo (desligado em 04/12/2026) ----
+  // Conexão guardada só com o token do link (sem chave própria): não vale mais. O app apaga o token e cai na tela de código com esta mensagem (sem travar).
+  const MENSAGEM_LINK_ANTIGO = "O link de conexão antigo foi desativado por segurança. Digite o código de 8 caracteres do Dudoo para reconectar este aparelho.";
+  const ehLinkAntigo = (c) => !!(c && !c.chave && (c.token || c.k));
+  // Texto do aviso na tela de entrada: o motivo gravado na conexão ("link_antigo") ou o erro atual; sem nenhum, "desconectado".
+  const mensagemDeEntrada = (c, erro) => (c && c.motivo === "link_antigo") ? MENSAGEM_LINK_ANTIGO : (erro || MENSAGEM_DESCONECTADO);
 
   // Depois de um 403 com chave: pergunta ao servidor se foi revogada ou só não vale. Devolve "revogada" | "invalida" | "desconhecida" (rede/429).
   async function situacaoDaChave(base, chave, buscar) {
@@ -143,7 +149,7 @@ const DudooPareamento = (() => {
     return { envios };
   }
 
-  return { MENSAGEM_DESCONECTADO, PRAZO_DADOS_SEM_CONFERIR_MS, INTERVALO_CONFERENCIA_MS, deveDesconectar, dadosGuardadosValem, precisaConferir, apagarDadosDoAparelho, BASE_PADRAO, normalizarCodigo, rotuloDoAparelho, nomeSugerido, descreverAparelho, dataCompleta, mensagemDaTroca, trocarCodigo, cabecalhos, temCredencial, situacaoDaChave };
+  return { MENSAGEM_DESCONECTADO, PRAZO_DADOS_SEM_CONFERIR_MS, INTERVALO_CONFERENCIA_MS, deveDesconectar, dadosGuardadosValem, precisaConferir, apagarDadosDoAparelho, BASE_PADRAO, normalizarCodigo, rotuloDoAparelho, nomeSugerido, descreverAparelho, dataCompleta, mensagemDaTroca, trocarCodigo, cabecalhos, temCredencial, situacaoDaChave, MENSAGEM_LINK_ANTIGO, ehLinkAntigo, mensagemDeEntrada };
 })();
 
 if (typeof module !== "undefined" && module.exports) module.exports = DudooPareamento;

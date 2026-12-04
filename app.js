@@ -16,7 +16,7 @@ const CHAVE_FILA = 'dudoo-lite-web-fila', CHAVE_CONFERIDA = 'dudoo-lite-web-conf
 let fila = lerChave(CHAVE_FILA) || [];
 // Consultas registradas por aqui e ainda não confirmadas pelo computador (17/11/2026, Eduardo: "adicionei uma consulta mas não apareceu na lista"): ficam na lista
 // do paciente como "aguardando o computador" até o Dudoo Lite aplicar. {lote, cmd (id do pedido; vazio se ainda está na fila sem internet), cliente_id, servico, data, quando}
-const VERSAO_WEB = '28';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
+const VERSAO_WEB = '29';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
 const VERSAO_WEB_DATA = '04/12/2026';
 const CHAVE_CONSULTAS = 'dudoo-lite-web-consultas';
 let consultasLocais = (lerChave(CHAVE_CONSULTAS) || []).filter((c) => Date.now() - (c.quando || 0) < 7 * 86400000);
@@ -33,24 +33,6 @@ let buscaNota = '', catNota = '', cliNota = '', notaAberta = null, rascunho = nu
 function guardar(obj) { try { localStorage.setItem(CHAVE, JSON.stringify(obj)); } catch (e) { /* modo privado */ } }
 function ler() { try { return JSON.parse(localStorage.getItem(CHAVE) || '{}'); } catch (e) { return {}; } }
 
-function lerLinkDaUrl() {
-  const m = /[#&]c=([^&]+)/.exec(location.hash);
-  if (!m) return false;
-  return aceitarLink(m[1]);
-}
-function aceitarLink(texto) {
-  try {
-    let b = String(texto).trim(); if (b.indexOf('#c=') >= 0) b = b.split('#c=')[1];
-    b = b.replace(/-/g, '+').replace(/_/g, '/'); while (b.length % 4) b += '=';
-    const c = JSON.parse(decodeURIComponent(escape(atob(b))));
-    if (!c.u || !c.t || !c.k) return false;
-    conexao = { u: String(c.u).replace(/\/$/, ''), t: c.t, k: c.k };
-    guardar({ conexao, foto: null, comandos: [] });
-    history.replaceState(null, '', location.pathname + location.search);
-    return true;
-  } catch (e) { return false; }
-}
-
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 3500);
@@ -59,7 +41,7 @@ function toast(msg) {
 async function relay(metodo, nome, corpo, consulta) {
   const url = `${conexao.u}/_functions/${nome}${consulta ? '?' + consulta : ''}`;
   const r = await fetch(url, {
-    method: metodo, headers: { 'Content-Type': 'application/json', ...DudooPareamento.cabecalhos(conexao.chave ? { chave: conexao.chave } : { token: conexao.k }, 'X-Lite-App') },
+    method: metodo, headers: { 'Content-Type': 'application/json', ...DudooPareamento.cabecalhos(conexao) },
     body: corpo ? JSON.stringify(corpo) : undefined,
   });
   if (r.status === 403) {
@@ -76,10 +58,10 @@ async function relay(metodo, nome, corpo, consulta) {
 }
 
 // Aparelho sem acesso (excluído no computador): apaga TUDO que era do escritório (dados, fila de pedidos, consultas, listas, fotos) e volta à tela de entrada com o aviso.
-async function desconectarAparelho() {
+async function desconectarAparelho(mensagem) {
   const { envios } = await DudooPareamento.apagarDadosDoAparelho({ storage: localStorage, indexedDB: window.indexedDB }, CHAVE_FILA);
   conexao = foto = null; comandos = []; fila = []; consultasLocais = []; overlay = { editadas: {}, novas: [], excluidas: [] }; baixasLocais = {}; pessoalLiberado = false;
-  erroRede = DudooPareamento.MENSAGEM_DESCONECTADO + (envios ? ' ' + envios + ' pedido(s) que ainda não tinham saído deste aparelho foram descartados.' : '');
+  erroRede = (mensagem || DudooPareamento.MENSAGEM_DESCONECTADO) +(envios ? ' ' + envios + ' pedido(s) que ainda não tinham saído deste aparelho foram descartados.' : '');
   desenhar();
 }
 
@@ -179,11 +161,7 @@ function telaConectar(palco) {
     <input id="aparelho-nome" type="text" maxlength="40" autocomplete="off" value="${esc(nome)}" placeholder="Ex.: iPad do escritório">
     <label class="m" for="aparelho-codigo">Código</label>
     <input id="aparelho-codigo" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="12" placeholder="ABCD 2345" style="letter-spacing:.15em;text-transform:uppercase">
-    <button class="b p" id="parear">Parear</button>
-    <details style="margin-top:14px"><summary class="m">Usar o link de conexão (método antigo)</summary>
-      <p class="m">Link que o Dudoo Lite copiou antes (Configurações → Integrações). Abra o link aqui ou cole abaixo.</p>
-      <textarea id="link" rows="4" placeholder="Cole o link de conexão"></textarea>
-      <button class="b" id="conectar">Conectar pelo link</button></details></div>`;
+    <button class="b p" id="parear">Parear</button></div>`;
   $('#parear').onclick = async () => {
     const botao = $('#parear'); if (botao.disabled) return;
     botao.disabled = true;
@@ -196,9 +174,6 @@ function telaConectar(palco) {
       desenhar(); atualizar(); toast('Aparelho pareado com o Dudoo Lite.');
     } catch (e) { toast(String(e.message || e)); }
     finally { const b = $('#parear'); if (b) b.disabled = false; }
-  };
-  $('#conectar').onclick = () => {
-    if (aceitarLink($('#link').value)) { desenhar(); atualizar(); } else toast('Esse link não parece certo. Copie de novo no computador.');
   };
 }
 
@@ -1039,10 +1014,13 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('service-worker.js').then((r) => r.update()).catch(() => {});
 }
 
-(function iniciar() {
+(async function iniciar() {
   const salvo = ler();
   if (salvo.conexao) { conexao = salvo.conexao; foto = (salvo.conexao.chave && !DudooPareamento.dadosGuardadosValem((lerChave(CHAVE_CONFERIDA) || {}).ok, Date.now())) ? null : (salvo.foto || null); comandos = salvo.comandos || []; overlay = salvo.overlay || overlay; baixasLocais = salvo.baixasLocais || {}; }
-  if (lerLinkDaUrl()) { foto = null; comandos = []; }
+  // Link de conexão antigo (#c=...) DESLIGADO em 04/12/2026: link na barra, ou conexão guardada só com o token, cai na tela de código com aviso (sem travar).
+  const veioLink = /[#&]c=/.test(location.hash);
+  if (veioLink) history.replaceState(null, '', location.pathname + location.search);
+  if (!(conexao && conexao.chave) && (veioLink || DudooPareamento.ehLinkAntigo(conexao))) await desconectarAparelho(DudooPareamento.MENSAGEM_LINK_ANTIGO);
   const abaPedida = new URLSearchParams(location.search).get('aba');                      // toque numa notificação com o app fechado
   if (abaPedida) { aba = DudooPush.destino(abaPedida); history.replaceState(null, '', location.pathname); }
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (ev) => { if (ev.data && ev.data.tipo === 'abrir-aba') irParaAba(DudooPush.destino(ev.data.aba)); });
