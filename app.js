@@ -16,8 +16,8 @@ const CHAVE_FILA = 'dudoo-lite-web-fila', CHAVE_CONFERIDA = 'dudoo-lite-web-conf
 let fila = lerChave(CHAVE_FILA) || [];
 // Consultas registradas por aqui e ainda não confirmadas pelo computador (17/11/2026, Eduardo: "adicionei uma consulta mas não apareceu na lista"): ficam na lista
 // do paciente como "aguardando o computador" até o Dudoo Lite aplicar. {lote, cmd (id do pedido; vazio se ainda está na fila sem internet), cliente_id, servico, data, quando}
-const VERSAO_WEB = '29';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
-const VERSAO_WEB_DATA = '04/12/2026';
+const VERSAO_WEB = '30';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
+const VERSAO_WEB_DATA = '07/12/2026';
 const CHAVE_CONSULTAS = 'dudoo-lite-web-consultas';
 let consultasLocais = (lerChave(CHAVE_CONSULTAS) || []).filter((c) => Date.now() - (c.quando || 0) < 7 * 86400000);
 let ultimoPedido = '';   // id do último pedido aceito pelo servidor (vazio se ficou na fila sem internet)
@@ -462,7 +462,7 @@ function ligarNotificacoes() {
   const ativar = q('#push-ativar'); if (ativar) ativar.onclick = async () => {
     try {
       const inscricao = await DudooPush.ativar(((foto && foto.push) || {}).chave_publica);
-      await enviar('registrar_push', { inscricao, aparelho: /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'Celular' }, 'Avisos ativados. Valem quando o Dudoo Lite do computador aplicar.');
+      await enviar('registrar_push', { inscricao, chave_id: (conexao && conexao.chaveId) || '', aparelho: /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'Celular' }, 'Avisos ativados. Valem quando o Dudoo Lite do computador aplicar.');
       pushSit = await DudooPush.situacao(); desenhar();
     } catch (e) { toast(e.message); }
   };
