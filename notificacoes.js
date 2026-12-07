@@ -13,6 +13,14 @@ const DudooPush = (() => {
     return Uint8Array.from(atob(b), (c) => c.charCodeAt(0));
   }
 
+  // inscrição antiga, feita com a chave de outro computador, é aceita pelo aparelho mas nunca recebe: precisa ser refeita
+  function mesmaChave(sub, chavePublica) {
+    const atual = sub.options && sub.options.applicationServerKey;
+    if (!atual) return true;
+    const a = new Uint8Array(atual), b = chaveParaBytes(chavePublica);
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  }
+
   async function inscricaoAtual() {
     if (!suportado()) return null;
     try { return await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch (e) { return null; }
@@ -32,6 +40,7 @@ const DudooPush = (() => {
     if (permissao !== "granted") throw new Error("Notificações não liberadas. Ajustes do iPhone → Notificações → Dudoo Lite.");
     const reg = await navigator.serviceWorker.ready;
     let sub = await reg.pushManager.getSubscription();
+    if (sub && !mesmaChave(sub, chavePublica)) { await sub.unsubscribe(); sub = null; }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: chaveParaBytes(chavePublica) });
     return sub.toJSON();
   }

@@ -16,7 +16,7 @@ const CHAVE_FILA = 'dudoo-lite-web-fila', CHAVE_CONFERIDA = 'dudoo-lite-web-conf
 let fila = lerChave(CHAVE_FILA) || [];
 // Consultas registradas por aqui e ainda não confirmadas pelo computador (17/11/2026, Eduardo: "adicionei uma consulta mas não apareceu na lista"): ficam na lista
 // do paciente como "aguardando o computador" até o Dudoo Lite aplicar. {lote, cmd (id do pedido; vazio se ainda está na fila sem internet), cliente_id, servico, data, quando}
-const VERSAO_WEB = '30';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
+const VERSAO_WEB = '31';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
 const VERSAO_WEB_DATA = '07/12/2026';
 const CHAVE_CONSULTAS = 'dudoo-lite-web-consultas';
 let consultasLocais = (lerChave(CHAVE_CONSULTAS) || []).filter((c) => Date.now() - (c.quando || 0) < 7 * 86400000);
