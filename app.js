@@ -16,7 +16,7 @@ const CHAVE_FILA = 'dudoo-lite-web-fila', CHAVE_CONFERIDA = 'dudoo-lite-web-conf
 let fila = lerChave(CHAVE_FILA) || [];
 // Consultas registradas por aqui e ainda não confirmadas pelo computador (17/11/2026, Eduardo: "adicionei uma consulta mas não apareceu na lista"): ficam na lista
 // do paciente como "aguardando o computador" até o Dudoo Lite aplicar. {lote, cmd (id do pedido; vazio se ainda está na fila sem internet), cliente_id, servico, data, quando}
-const VERSAO_WEB = '31';   // igual ao número do CACHE em service-worker.js: aparece na aba Mais; sobe sozinha na publicação
+const VERSAO_WEB = '32';   // igual ao número do CACHE em service-worker.js: aparece em Configurações; sobe sozinha na publicação
 const VERSAO_WEB_DATA = '07/12/2026';
 const CHAVE_CONSULTAS = 'dudoo-lite-web-consultas';
 let consultasLocais = (lerChave(CHAVE_CONSULTAS) || []).filter((c) => Date.now() - (c.quando || 0) < 7 * 86400000);
@@ -118,6 +118,10 @@ function pendente(tipo, id) { return comandos.some((c) => c.status === 'pendente
 
 // -- telas ----------------------------------------------------------------
 
+// "Configurações" não cabe numa barra com até 7 abas: na barra vai a engrenagem, e o nome no topo da tela (07/12/2026).
+const ENGRENAGEM = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+const rotuloDaAba = (k, r) => (k === 'mais' ? ENGRENAGEM : r);
+
 function abasDisponiveis() {
   const m = (foto && foto.modulos) || [];
   const lista = [['hoje', 'Hoje']];
@@ -126,7 +130,7 @@ function abasDisponiveis() {
   if (m.includes('cadastros')) lista.push(['cadastros', ((foto.termos && foto.termos.cliente) || 'Cadastros')]);
   if (m.includes('processos') && foto.processos) lista.push(['processos', 'Processos']);
   if (m.includes('notas')) lista.push(['notas', 'Notas']);
-  lista.push(['mais', 'Mais']);
+  lista.push(['mais', 'Configurações']);
   return lista;
 }
 
@@ -138,7 +142,7 @@ function desenhar() {
   if (foto.modo === 'atendente') return desenharAtendente();
   $('#sub-topo').textContent = (foto.negocio ? foto.negocio + ' · ' : '') + 'atualizado ' + quando(foto.atualizado_em);
   const abas = abasDisponiveis(); if (!abas.some((a) => a[0] === aba)) aba = 'hoje';
-  $('#abas').innerHTML = abas.map(([k, r]) => `<button data-aba="${k}" class="${k === aba || (k === 'mais' && aba === 'leads') ? 'on' : ''}">${r}</button>`).join('');
+  $('#abas').innerHTML = abas.map(([k, r]) => `<button data-aba="${k}" class="${k === aba || (k === 'mais' && aba === 'leads') ? 'on' : ''}" aria-label="${r}">${rotuloDaAba(k, r)}</button>`).join('');
   palco.innerHTML = ({ hoje: telaHoje, agenda: telaAgenda, contas: telaContas, cadastros: telaCadastros, processos: telaProcessos, leads: telaLeads, notas: telaNotas, mais: telaMais })[aba]();
   ligar();
 }
@@ -397,7 +401,7 @@ function cartaoLead(l, extra) {
 }
 function telaLeads() {
   const L = foto.leads || { followups_hoje: [], novos_sem_contato: [], sem_movimentacao: [] };
-  const voltar = '<div class="acoes"><button class="b" data-aba="mais">‹ Mais</button></div>';
+  const voltar = '<div class="acoes"><button class="b" data-aba="mais">‹ Configurações</button></div>';
   const bloco = (t, l, extra) => `<h2>${t} (${l.length})</h2>${l.length ? l.map((x) => cartaoLead(x, extra)).join('') : '<div class="vazio">Nenhum.</div>'}`;
   return voltar + bloco('Follow-up hoje', L.followups_hoje, false) + bloco('Novos sem contato', L.novos_sem_contato, true) + bloco('Parados', L.sem_movimentacao, true);
 }
@@ -479,7 +483,7 @@ function telaMais() {
   const ped = comandos.slice().reverse().slice(0, 8);
   const L = foto.leads, fu = L ? L.followups_hoje.length : 0, novos = L ? L.novos_sem_contato.length : 0;
   const leads = ((foto.modulos || []).includes('comercial')) ? `<div class="card" data-aba="leads"><div class="linha"><div><div class="t">Leads</div><div class="m">${fu} follow-up(s) hoje · ${novos} novo(s) sem contato</div></div><div class="m">›</div></div></div>` : '';
-  return `${leads}${blocoPedidos(ped)}
+  return `<h2>Configurações</h2>${leads}${blocoPedidos(ped)}
   <h2>Notificações</h2>${blocoNotificacoes()}
   <h2>Conexão</h2><div class="card"><div class="m">Os dados vêm do Dudoo Lite do computador: ele envia ao abrir, a cada 5 minutos e ao fechar. Se estiver desligado, o celular mostra o último envio. Prontuário e documentos não passam por aqui.</div>
   <div class="m" style="margin-top:8px">App do celular: versão ${VERSAO_WEB} (${VERSAO_WEB_DATA}) · Dudoo Lite do computador: v${esc(foto.versao_app || '—')}</div>
@@ -758,9 +762,9 @@ function desenharAtendente() {
   if (perm.ver_agenda) abas.push(['agenda', 'Agenda']);
   if (perm.editar_agendamentos) abas.push(['lancar', 'Lançar']);
   if (perm.ver_financeiro && foto.meu_mes) abas.push(['minhas', 'Meu mês']);
-  abas.push(['mais', 'Mais']);
+  abas.push(['mais', 'Configurações']);
   if (!abas.some((a) => a[0] === aba)) aba = 'agenda';
-  $('#abas').innerHTML = abas.map(([k, r]) => `<button data-aba="${k}" class="${k === aba ? 'on' : ''}">${r}</button>`).join('');
+  $('#abas').innerHTML = abas.map(([k, r]) => `<button data-aba="${k}" class="${k === aba ? 'on' : ''}" aria-label="${r}">${rotuloDaAba(k, r)}</button>`).join('');
   if (!perm.editar_agendamentos) lanc = null;
   palco.innerHTML = lanc ? formLancamento() : ({ agenda: telaAgendaAtendente, lancar: telaLancarAvulso, minhas: telaMeuMes, mais: telaMaisAtendente })[aba]();
   ligarAtendente();
@@ -804,7 +808,7 @@ function telaLancarAvulso() {
 
 function telaMaisAtendente() {
   const ped = comandos.slice().reverse().slice(0, 8);
-  return `${blocoPedidos(ped)}
+  return `<h2>Configurações</h2>${blocoPedidos(ped)}
   <h2>Conexão</h2><div class="card"><div class="m">Este acesso mostra só o que foi liberado para você (agenda, lançamento e o seu mês). O computador aplica o que você enviar quando o Dudoo Lite estiver aberto; se estiver fechado, o pedido espera na fila.</div>
   <div class="acoes"><button class="b" id="desconectar">Desconectar este celular</button></div></div>`;
 }
